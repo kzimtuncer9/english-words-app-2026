@@ -1,0 +1,7 @@
+MY ENGLISH WORDS — PWA
+1) Orijinal v07 dosyanı silme.
+2) Eski v07 uygulamasında Kelime Defterim bölümünden 'Yedeği indir' ile JSON yedeği al.
+3) Bu klasörü HTTPS destekleyen bir web adresinde yayınla.
+4) Yeni PWA'da Kelime Defterim bölümünden yedeği geri yükle.
+5) İlk açılışı internet varken yap; sonra uygulama dosyaları çevrimdışı önbelleğe alınır.
+Not: Kelime verileri yerel tarayıcı depolamasındadır. Bu sürümde hesap veya bulut senkronizasyonu yoktur.
