@@ -10,7 +10,17 @@
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
 </head>
 <body><main class="app">
-<header class="top"><div><div class="brand">📘 My English Words</div><div class="sub">Kendi kelime defterin</div></div><span class="pill">Sürüm 0.7</span></header>
+<header class="top"><div><div class="brand">📘 My English Words</div><div class="sub">Kendi kelime defterin</div></div><span class="pill">Sürüm 0.8</span></header>
+<section class="panel" id="cloudPanel" style="margin:0 0 16px">
+  <b>☁️ Google hesabı ve bulut eşitleme</b>
+  <div class="sub" id="cloudStatus" style="margin-top:6px">Giriş yapılmadı. Verilerin bu telefonda saklanır.</div>
+  <div class="actions" style="margin-top:10px">
+    <button class="btn" id="googleLoginBtn" onclick="cloudSignIn()">Google ile giriş yap</button>
+    <button class="btn secondary" id="cloudSyncBtn" onclick="manualCloudSync()" disabled>Şimdi eşitle</button>
+    <button class="btn ghost hidden" id="cloudLogoutBtn" onclick="cloudSignOut()">Çıkış yap</button>
+  </div>
+  <div class="sub" id="cloudMessage" style="margin-top:8px">Aynı Google hesabıyla diğer telefonda da giriş yap. İlk eşitlemede iki taraftaki kelimeler birleştirilir.</div>
+</section>
 <section id="home">
 <div class="hero"><h1>Her gün biraz daha İngilizce.</h1><p>Kelimelerini keşfet, kendi defterine ekle ve farklı yöntemlerle çalış.</p></div>
 <div class="stats"><div class="stat"><strong id="totalCount">0</strong><span>Toplam kelime</span></div><div class="stat"><strong id="wrongCount">0</strong><span>Yanlışların</span></div><div class="stat"><strong id="listCount">0</strong><span>Kelime listesi</span></div><div class="stat"><strong id="learnedCount">0</strong><span>Öğrenilen</span></div></div>
@@ -55,11 +65,146 @@
 </section>
 <section id="study" class="hidden"><div class="row"><button class="btn ghost" onclick="showPage('home')">← Ana sayfa</button><span id="progress" class="pill">0 / 0</span></div><div id="studyTitle" class="section">Çalışma</div><div id="timerBar" class="panel" style="margin:10px 0;display:none"><div class="row"><b id="timerText">30:00</b><button class="btn ghost" onclick="endTimedSession()">Çalışmayı bitir</button></div><div class="sub" id="sessionInfo" style="margin-top:6px">Akıllı tekrar</div></div><div class="studycard"><div id="studyHint" class="hint">İNGİLİZCE</div><div id="prompt" class="big">Yesterday</div><div id="answer" class="sub hidden"></div></div><div id="cardActions" class="actions"><button class="btn" onclick="flipCard()">Cevabı göster</button></div><div id="typingArea" class="hidden"><input id="typed" class="field" placeholder="Cevabını yaz..." autocomplete="off"><button class="btn" style="width:100%" onclick="checkAnswer()">Kontrol et</button></div><div id="feedback"></div><div class="actions" id="nextActions" style="display:none"><button class="btn secondary" onclick="nextQuestion()">Sonraki kelime →</button></div></section>
 </main><nav class="nav"><button id="navhome" class="active" onclick="showPage('home')">⌂ Ana sayfa</button><button id="navadd" onclick="showPage('add')">＋ Kelime ekle</button><button id="navwords" onclick="showPage('words')">▤ Kelimelerim</button></nav>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+const SUPABASE_URL="https://tuhhxeglcpexvmednikp.supabase.co";
+const SUPABASE_ANON_KEY="sb_publishable__z8DZc_OZOgh6xTq9K9P6A_WQef13E7";
+const cloudClient=(window.supabase&&window.supabase.createClient)
+  ? window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY) : null;
+let cloudUser=null, cloudSaveTimer=null, cloudBusy=false;
+function cloudStatus(message){
+  const el=document.getElementById("cloudStatus");
+  if(el) el.textContent=message;
+}
+function cloudButtons(){
+  const login=document.getElementById("googleLoginBtn");
+  const sync=document.getElementById("cloudSyncBtn");
+  const logout=document.getElementById("cloudLogoutBtn");
+  if(!login||!sync||!logout)return;
+  login.classList.toggle("hidden",!!cloudUser);
+  sync.disabled=!cloudUser;
+  logout.classList.toggle("hidden",!cloudUser);
+}
+function mergeCloudWords(localWords, remoteWords){
+  const merged=new Map();
+  const key=w=>String(w&&w.en||"").trim().toLocaleLowerCase("tr-TR");
+  for(const w of [...(Array.isArray(remoteWords)?remoteWords:[]),...(Array.isArray(localWords)?localWords:[])]){
+    if(!key(w))continue;
+    const k=key(w),old=merged.get(k);
+    if(!old){merged.set(k,{...w});continue;}
+    const chosen=(Number(w.attempts||0)>Number(old.attempts||0))?w:old;
+    merged.set(k,{
+      ...old,...w,...chosen,
+      correct:Math.max(Number(old.correct||0),Number(w.correct||0)),
+      wrong:Math.max(Number(old.wrong||0),Number(w.wrong||0)),
+      attempts:Math.max(Number(old.attempts||0),Number(w.attempts||0)),
+      streak:Math.max(Number(old.streak||0),Number(w.streak||0)),
+      interval:Math.max(Number(old.interval||0),Number(w.interval||0)),
+      nextReview:Math.max(Number(old.nextReview||0),Number(w.nextReview||0)),
+      needsReview:Boolean(old.needsReview||w.needsReview)
+    });
+  }
+  return [...merged.values()];
+}
+function mergeCloudDiscovery(localData, remoteData){
+  const result={}, levels=new Set([...Object.keys(localData||{}),...Object.keys(remoteData||{})]);
+  for(const level of levels){
+    const seen=new Set(),list=[];
+    for(const item of [...(Array.isArray(remoteData?.[level])?remoteData[level]:[]),
+                         ...(Array.isArray(localData?.[level])?localData[level]:[])]){
+      const k=String(item&&item.en||"").trim().toLocaleLowerCase("tr-TR");
+      if(k&&!seen.has(k)){seen.add(k);list.push(item);}
+    }
+    result[level]=list;
+  }
+  return result;
+}
+function scheduleCloudSave(){
+  if(!cloudUser||!cloudClient)return;
+  clearTimeout(cloudSaveTimer);
+  cloudSaveTimer=setTimeout(()=>saveCloudData(),1200);
+}
+async function saveCloudData(){
+  if(!cloudUser||!cloudClient||cloudBusy)return;
+  cloudBusy=true;
+  cloudStatus("Buluta kaydediliyor…");
+  try{
+    const {error}=await cloudClient.from("user_sync_data").upsert({
+      user_id:cloudUser.id,
+      vocabulary:words,
+      discovery:discoveryWords,
+      updated_at:new Date().toISOString()
+    },{onConflict:"user_id"});
+    if(error)throw error;
+    cloudStatus("✓ Bulut eşitlemesi tamamlandı.");
+  }catch(error){
+    cloudStatus("Buluta kaydedilemedi: "+(error.message||"Bağlantıyı kontrol et."));
+  }finally{cloudBusy=false;}
+}
+async function pullMergeAndSave(){
+  if(!cloudUser||!cloudClient)return;
+  cloudStatus("Bulut verileri kontrol ediliyor…");
+  try{
+    const {data,error}=await cloudClient.from("user_sync_data")
+      .select("vocabulary,discovery").eq("user_id",cloudUser.id).maybeSingle();
+    if(error)throw error;
+    if(data){
+      words=mergeCloudWords(words,data.vocabulary);
+      discoveryWords=mergeCloudDiscovery(discoveryWords,data.discovery);
+      localStorage.setItem(KEY,JSON.stringify(words));
+      localStorage.setItem(DISCOVERY_KEY,JSON.stringify(discoveryWords));
+      refresh();
+      if(typeof renderDiscovery==="function")renderDiscovery();
+    }
+    await saveCloudData();
+  }catch(error){
+    cloudStatus("Eşitleme hatası: "+(error.message||"Bağlantıyı kontrol et."));
+  }
+}
+async function cloudSignIn(){
+  if(!cloudClient){cloudStatus("Supabase bağlantısı yüklenemedi. İnterneti kontrol et.");return;}
+  const {error}=await cloudClient.auth.signInWithOAuth({
+    provider:"google",
+    options:{redirectTo:location.href.split("#")[0]}
+  });
+  if(error)cloudStatus("Google girişi başlatılamadı: "+error.message);
+}
+async function cloudSignOut(){
+  if(!cloudClient)return;
+  const {error}=await cloudClient.auth.signOut();
+  if(error){cloudStatus("Çıkış yapılamadı: "+error.message);return;}
+  cloudUser=null;cloudButtons();cloudStatus("Çıkış yapıldı. Verilerin bu telefonda kalır.");
+}
+async function manualCloudSync(){
+  if(!cloudUser){cloudStatus("Önce Google hesabınla giriş yap.");return;}
+  await pullMergeAndSave();
+}
+async function initCloud(){
+  if(!cloudClient){cloudStatus("Bulut kütüphanesi yüklenemedi.");return;}
+  const {data,error}=await cloudClient.auth.getSession();
+  if(error){cloudStatus("Oturum kontrol edilemedi: "+error.message);return;}
+  cloudUser=data.session?.user||null;
+  cloudButtons();
+  if(cloudUser){
+    cloudStatus("Giriş yapıldı: "+(cloudUser.email||"Google hesabı"));
+    await pullMergeAndSave();
+  }
+  cloudClient.auth.onAuthStateChange((event,session)=>{
+    cloudUser=session?.user||null;
+    cloudButtons();
+    if(event==="SIGNED_IN"&&cloudUser){
+      cloudStatus("Giriş başarılı: "+(cloudUser.email||"Google hesabı"));
+      setTimeout(()=>pullMergeAndSave(),0);
+    }
+  });
+}
+window.addEventListener("online",()=>{if(cloudUser)saveCloudData();});
+</script>
 <script>
 const KEY='myEnglishWords_v1',DISCOVERY_KEY='myEnglishDiscovery_v1';let words=JSON.parse(localStorage.getItem(KEY)||'[]');let discoveryWords=JSON.parse(localStorage.getItem(DISCOVERY_KEY)||'{}');let discoveryLevel='A1';words.forEach(w=>{if(typeof w.needsReview==='undefined')w.needsReview=(w.wrong||0)>0;if(typeof w.streak==='undefined')w.streak=0;if(typeof w.attempts==='undefined')w.attempts=(w.correct||0)+(w.wrong||0)});let mode='cards',queue=[],pos=0,flipped=false,answered=false,sessionEnd=0,timerHandle=null,sessionSeen=new Set(),sessionCorrect=0,sessionWrong=0,smartFormat='mixed',smartTurn=0,smartActiveMode='cards';
 function statusOf(w){return w.streak>=3?'Öğrenildi':(w.attempts||0)>0?'Öğreniliyor':'Yeni'}
 function statusClass(w){return w.streak>=3?'status-learned':(w.attempts||0)>0?'status-learning':'status-new'}
-function save(){localStorage.setItem(KEY,JSON.stringify(words));refresh()}
+function save(){localStorage.setItem(KEY,JSON.stringify(words));refresh();scheduleCloudSave()}
 function dueAt(w){return Number(w.nextReview||0)}
 function schedule(w,ok){let now=Date.now();if(!ok){w.interval=0;w.nextReview=now+10*60*1000;w.needsReview=true;return}let steps=[1,3,7,14,30];w.interval=Math.min((w.interval||0)+1,steps.length);w.nextReview=now+steps[w.interval-1]*86400000;w.needsReview=false}
 function syncGroups(){}
@@ -71,7 +216,7 @@ function showStudyChoice(which){let box=document.getElementById('studyChoiceInfo
 function selectDiscoveryLevel(level){discoveryLevel=level;document.querySelectorAll('.levelbtn').forEach(b=>b.classList.toggle('active',b.dataset.level===level));document.getElementById('discoveryTitle').textContent=level+' kelimeleri';document.getElementById('discoveryMsg').textContent='';renderDiscovery();}
 function renderDiscovery(){let q=(document.getElementById('discoverySearch')?.value||'').trim().toLocaleLowerCase('tr-TR');let list=Array.isArray(discoveryWords[discoveryLevel])?discoveryWords[discoveryLevel]:[];list=list.filter(w=>(String(w.en||'')+' '+String(w.tr||'')+' '+String(w.example||'')).toLocaleLowerCase('tr-TR').includes(q));document.getElementById('discoveryWords').innerHTML=list.length?list.map((w,i)=>`<div class="discoveryword"><div><strong>${esc(w.en)}</strong><div class="translation">${esc(w.tr)}</div>${w.example?`<div class="example">Örnek: ${esc(w.example)}</div>`:''}</div><button class="btn secondary" onclick="addDiscoveryWord(${i})">＋ Kelime listeme ekle</button></div>`).join(''):'<div class="empty">Bu seviyede henüz kelime paketi yüklenmedi. Bir JSON seviye paketi yüklediğinde kelimeler burada görünecek.</div>';}
 function addDiscoveryWord(index){let list=Array.isArray(discoveryWords[discoveryLevel])?discoveryWords[discoveryLevel]:[];let w=list[index];if(!w)return;let en=String(w.en||'').trim(),tr=String(w.tr||'').trim();if(words.some(x=>x.en.trim().toLocaleLowerCase('tr-TR')===en.toLocaleLowerCase('tr-TR'))){document.getElementById('discoveryMsg').textContent='Bu kelime zaten kelime defterinde.';return;}words.push({id:Date.now()+Math.random(),en,tr,group:'Genel',example:String(w.example||''),wrong:0,correct:0,attempts:0,streak:0,needsReview:false,interval:0,nextReview:0});save();document.getElementById('discoveryMsg').textContent='✓ Kelime kendi defterine eklendi.';}
-async function importDiscoveryFile(){let input=document.getElementById('discoveryFile'),msg=document.getElementById('discoveryMsg'),file=input.files&&input.files[0];msg.textContent='';if(!file){msg.textContent='Önce bir seviye JSON dosyası seç.';return;}try{let data=JSON.parse(await file.text());let level=String(data.level||'').toUpperCase();if(!['A1','A2','B1','B2','C1','C2'].includes(level))throw new Error('Dosyada geçerli bir level alanı olmalı (A1–C2).');if(!Array.isArray(data.words))throw new Error('Dosyada words adlı kelime listesi bulunamadı.');let existing=Array.isArray(discoveryWords[level])?discoveryWords[level]:[];let seen=new Set(existing.map(w=>String(w.en||'').trim().toLocaleLowerCase('tr-TR')));let added=0;for(let item of data.words){let en=String(item.en||item.english||'').trim(),tr=String(item.tr||item.turkish||'').trim();if(!en||!tr)continue;let key=en.toLocaleLowerCase('tr-TR');if(seen.has(key))continue;seen.add(key);existing.push({en,tr,example:String(item.example||'')});added++;}discoveryWords[level]=existing;localStorage.setItem(DISCOVERY_KEY,JSON.stringify(discoveryWords));input.value='';selectDiscoveryLevel(level);msg.textContent=`✓ ${level} seviyesine ${added} kelime eklendi.`;}catch(err){msg.textContent='Dosya okunamadı: '+err.message;}}
+async function importDiscoveryFile(){let input=document.getElementById('discoveryFile'),msg=document.getElementById('discoveryMsg'),file=input.files&&input.files[0];msg.textContent='';if(!file){msg.textContent='Önce bir seviye JSON dosyası seç.';return;}try{let data=JSON.parse(await file.text());let level=String(data.level||'').toUpperCase();if(!['A1','A2','B1','B2','C1','C2'].includes(level))throw new Error('Dosyada geçerli bir level alanı olmalı (A1–C2).');if(!Array.isArray(data.words))throw new Error('Dosyada words adlı kelime listesi bulunamadı.');let existing=Array.isArray(discoveryWords[level])?discoveryWords[level]:[];let seen=new Set(existing.map(w=>String(w.en||'').trim().toLocaleLowerCase('tr-TR')));let added=0;for(let item of data.words){let en=String(item.en||item.english||'').trim(),tr=String(item.tr||item.turkish||'').trim();if(!en||!tr)continue;let key=en.toLocaleLowerCase('tr-TR');if(seen.has(key))continue;seen.add(key);existing.push({en,tr,example:String(item.example||'')});added++;}discoveryWords[level]=existing;localStorage.setItem(DISCOVERY_KEY,JSON.stringify(discoveryWords));scheduleCloudSave();input.value='';selectDiscoveryLevel(level);msg.textContent=`✓ ${level} seviyesine ${added} kelime eklendi.`;}catch(err){msg.textContent='Dosya okunamadı: '+err.message;}}
 function showImportTemplate(){let sample={type:'my-english-words',version:1,words:[{en:'yesterday',tr:'dün',group:'A1',example:'I studied yesterday.'},{en:'book',tr:'kitap',group:'A1'}]};document.getElementById('templateText').value=JSON.stringify(sample,null,2);document.getElementById('templateBox').classList.remove('hidden');}
 function copyImportTemplate(){let field=document.getElementById('templateText');field.focus();field.select();try{let ok=document.execCommand('copy');document.getElementById('importMsg').textContent=ok?'Örnek JSON kopyalandı.':'Metni seçip kopyalayabilirsin.';}catch(e){document.getElementById('importMsg').textContent='Metni seçip kopyalayabilirsin.';}}
 async function importWordFile(){let input=document.getElementById('importFile'),msg=document.getElementById('importMsg'),file=input.files&&input.files[0];msg.textContent='';if(!file){msg.textContent='Önce bir JSON dosyası seç.';return}try{let data=JSON.parse(await file.text());let list=Array.isArray(data)?data:data.words;if(!Array.isArray(list))throw new Error('Dosyada "words" adlı bir kelime listesi bulunamadı.');let added=0,skipped=0;for(let item of list){let en=String(item.en||item.english||'').trim(),tr=String(item.tr||item.turkish||'').trim();if(!en||!tr){skipped++;continue}let duplicate=words.some(w=>w.en.trim().toLocaleLowerCase('tr-TR')===en.toLocaleLowerCase('tr-TR'));if(duplicate){skipped++;continue}words.push({id:Date.now()+Math.random(),en,tr,group:'Genel',example:String(item.example||''),wrong:0,correct:0,attempts:0,streak:0,needsReview:false,interval:0,nextReview:0});added++;}if(added){save();msg.textContent=`✓ ${added} kelime eklendi. ${skipped} kelime atlandı (eksik bilgi veya aynı İngilizce kelime zaten kayıtlı).`;}else{msg.textContent=`Yeni kelime eklenmedi. ${skipped} kayıt atlandı.`;}input.value='';}catch(err){msg.textContent='Dosya okunamadı: '+err.message;}}
@@ -119,7 +264,7 @@ function normalize(s){return s.trim().toLocaleLowerCase('tr-TR').replace(/[.!?,]
 function checkAnswer(){if(answered)return;let w=queue[pos],activeMode=mode==='smart'?smartActiveMode:mode,expected=activeMode==='tr-en'?w.en:w.tr,actual=document.getElementById('typed').value;if(!actual.trim()){document.getElementById('feedback').innerHTML='<div class="feedback bad">Önce cevabını yaz.</div>';return}answered=true;let ok=normalize(actual)===normalize(expected);recordResult(w,ok);if(ok){document.getElementById('feedback').innerHTML='<div class="feedback good">✓ Doğru cevap! Harika.</div>'}else{document.getElementById('feedback').innerHTML=`<div class="feedback bad">✗ Doğru cevap: <strong>${esc(expected)}</strong></div>`}document.getElementById('typingArea').classList.add('hidden');document.getElementById('nextActions').style.display='flex'}
 function advance(){if(pos<queue.length-1){pos++;renderQuestion()}else{document.getElementById('studyHint').textContent='TAMAMLANDI';document.getElementById('prompt').textContent='Tebrikler!';document.getElementById('answer').textContent='Çalışmayı bitirdin.';document.getElementById('answer').classList.remove('hidden');document.getElementById('cardActions').classList.add('hidden');document.getElementById('typingArea').classList.add('hidden');document.getElementById('feedback').innerHTML='<div class="feedback good">Bu turdaki kelimeleri tamamladın.</div>';document.getElementById('nextActions').innerHTML='<button class="btn" onclick="showPage(\'home\')">Ana sayfaya dön</button>';document.getElementById('nextActions').style.display='flex';document.getElementById('progress').textContent=queue.length+' / '+queue.length}}
 function nextQuestion(){if(mode==='smart'){chooseNextSmart();return}if(pos<queue.length-1){pos++;renderQuestion()}else advance()}
-syncGroups();refresh();
+syncGroups();refresh();initCloud();
 </script><script>
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost" || location.hostname==="127.0.0.1")){
  window.addEventListener("load",()=>navigator.serviceWorker.register("./service-worker.js").catch(e=>console.warn("SW:",e)));
